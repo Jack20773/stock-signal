@@ -337,6 +337,7 @@ def generate_html_detail(results: list[dict], title: str, stats: dict) -> str:
 <!-- 2026-08-11：本頁（站台首頁）原本沒有頁面標題也沒有主標題語意標籤，瀏覽器分頁與
      書籤只顯示網址、螢幕閱讀器抓不到主標題；另外兩頁都有。此處補上，視覺不變。 -->
 <title>股癌訊號勝率追蹤</title>
+<meta name="description" content="把股癌節目裡提到的個股與看法逐集記錄，追蹤每一次發言之後的股價結果與勝率。">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
 <style>
   body{{margin:0;padding:0;background:#f4f6f9;font-family:Arial,Helvetica,sans-serif;color:#333;}}
@@ -1772,6 +1773,7 @@ def generate_html_attention(rows: list[dict], title: str = "目前節目關注�
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{_esc(title)}</title>
+<meta name="description" content="把近期股癌節目最常被提到的公司與題材依關注度排序，附上被提到的集數與原話。">
 <style>
   body{{margin:0;padding:0;background:#f4f6f9;font-family:Arial,Helvetica,sans-serif;color:#333;}}
   .wrap{{max-width:760px;margin:20px auto;background:#fff;border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,.07);overflow:hidden;}}
@@ -1970,6 +1972,7 @@ def generate_html_transcripts(episodes: list[dict], title: str = "逐字稿") ->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{_esc(title)}</title>
+<meta name="description" content="股癌每一集的逐字稿全文，可依集數與關鍵字查找。">
 <style>
   body{{margin:0;padding:0;background:#f4f6f9;font-family:Arial,Helvetica,sans-serif;color:#333;}}
   .wrap{{max-width:820px;margin:20px auto;background:#fff;border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,.07);overflow:hidden;}}
