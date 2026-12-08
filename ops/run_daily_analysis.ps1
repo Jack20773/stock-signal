@@ -401,8 +401,22 @@ try {
     # VISIBLE. Manual catch-up on any day: run this script with -ForceSend.
     $mail = 'SKIPPED_NOT_MAIL_DAY'
     $dow  = (Get-Date).DayOfWeek
-    if ($ForceSend -or $dow -eq 'Sunday' -or $dow -eq 'Thursday') {
-        Write-Log ('MAIL START: notifier.py --no-fill --detail-url (day={0}, force={1})' -f $dow, [bool]$ForceSend)
+    # 2026-12-08 CATCH-UP: on Sun 12/06 one episode failed, the run exited at
+    # 'RUN FINISHED WITH FAILURES' before reaching this block, and that issue was
+    # never mailed (next success 12/07 was not a mail day). Now: if YESTERDAY was
+    # a mail day and no 'MAIL OK' line is logged on/after yesterday, mail today.
+    # Window is one day on purpose - an older miss is Daniel's call, not ours.
+    $catchUp = $false
+    $yday = (Get-Date).Date.AddDays(-1)
+    if ($yday.DayOfWeek -eq 'Sunday' -or $yday.DayOfWeek -eq 'Thursday') {
+        $okSince = @(Get-ChildItem -Path $LogDir -Filter 'daily_*.log' | Select-String -Pattern '^(\d{4}-\d{2}-\d{2}) \d{2}:\d{2}:\d{2}\s+MAIL OK' | Where-Object { [datetime]::ParseExact($_.Matches[0].Groups[1].Value, 'yyyy-MM-dd', $null) -ge $yday })
+        if ($okSince.Count -eq 0) {
+            $catchUp = $true
+            Write-Log ('MAIL CATCH-UP: yesterday ({0}) was a mail day but no MAIL OK was logged since - mailing today.' -f $yday.ToString('yyyy-MM-dd'))
+        }
+    }
+    if ($ForceSend -or $catchUp -or $dow -eq 'Sunday' -or $dow -eq 'Thursday') {
+        Write-Log ('MAIL START: notifier.py --no-fill --detail-url (day={0}, force={1}, catchup={2})' -f $dow, [bool]$ForceSend, $catchUp)
         $mout  = Invoke-Py @((Join-Path $Proj 'notifier.py'), '--no-fill', '--detail-url', 'https://Jack20773.github.io/stock-signal/')
         $mcode = $script:PyExit
         foreach ($l in $mout) { Write-Log ('  mail| ' + $l) }
