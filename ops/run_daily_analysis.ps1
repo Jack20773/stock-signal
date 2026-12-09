@@ -72,7 +72,11 @@ param(
     # block near the end). -ForceSend mails today regardless - for a manual
     # catch-up or for proving the mail leg works. The scheduled task does NOT
     # pass this.
-    [switch]$ForceSend
+    [switch]$ForceSend,
+    # 2026-12-09: TEST ONLY. Pretend today is this date (yyyy-MM-dd) for the
+    # mail-day / catch-up decision, so the catch-up logic can be exercised for
+    # any weekday. The scheduled task does NOT pass this.
+    [string]$AsOfDate = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -226,12 +230,15 @@ try {
         exit 1
     }
 
-    if ($fail -gt 0) {
-        Write-Log ('RUN FINISHED WITH FAILURES: {0} episode(s) failed to analyse - see the piped lines above for each reason' -f $fail)
-        Write-Status 'PARTIAL' ('analysed=' + $anal + ' failed=' + $fail) $false
-        exit 1
-    }
-    if ($anal -eq 0) {
+    # 2026-12-09: ONE FAILED EPISODE NO LONGER STOPS THE RUN. On Sun 12/06 EP720
+    # failed (claude -p exit=1), the old code exited right here, and backtest,
+    # publish and the Sunday mail never ran. The other episodes ARE in the
+    # database and the failed one is simply absent (batch.py retries it next
+    # run), so we carry on, and only the final status/exit code says PARTIAL.
+    $partial = ($fail -gt 0)
+    if ($partial) {
+        Write-Log ('RUN FINISHED WITH FAILURES: {0} episode(s) failed to analyse - see the piped lines above for each reason. Continuing to backtest/publish/mail with the episodes that did succeed; the failed one is retried next run.' -f $fail)
+    } elseif ($anal -eq 0) {
         Write-Log ('RUN OK BUT NOTHING ANALYSED: 0 episodes went to Claude (considered={0}, all already in episode_analysis). This is NOT a check that passed - no analysis happened this run.' -f $pop)
     } else {
         Write-Log ('RUN OK: {0} of {1} considered episode(s) analysed by Claude this run' -f $anal, $pop)
@@ -338,9 +345,9 @@ try {
     finally { $ErrorActionPreference = $savedEap }
 
     # ---- publish the public site (2026-09-09) -----------------------------
-    # Reached only when update.py exited 0 and no episode failed, i.e. the
-    # database is in a good state. A half-finished analysis must never be
-    # published, which is why this sits after every failure exit above.
+    # Reached when update.py exited 0. Since 2026-12-09 also when some episode
+    # failed (PARTIAL): what is published is what is in the database, and a
+    # failed episode just has no row yet - it shows up after tomorrow's retry.
     #
     # WHY IT CANNOT FAIL THE RUN: by this point the analysis has already
     # succeeded and is already committed to the database. A failed dispatch (no
@@ -400,19 +407,28 @@ try {
     # and carried into last_run_status.json as mail=, so "never went out" stays
     # VISIBLE. Manual catch-up on any day: run this script with -ForceSend.
     $mail = 'SKIPPED_NOT_MAIL_DAY'
-    $dow  = (Get-Date).DayOfWeek
-    # 2026-12-08 CATCH-UP: on Sun 12/06 one episode failed, the run exited at
-    # 'RUN FINISHED WITH FAILURES' before reaching this block, and that issue was
-    # never mailed (next success 12/07 was not a mail day). Now: if YESTERDAY was
-    # a mail day and no 'MAIL OK' line is logged on/after yesterday, mail today.
-    # Window is one day on purpose - an older miss is Daniel's call, not ours.
+    $today = (Get-Date).Date
+    if ($AsOfDate) { $today = [datetime]::ParseExact($AsOfDate, 'yyyy-MM-dd', $null) }
+    $dow  = $today.DayOfWeek
+    # CATCH-UP (2026-12-08 one-day version, widened 2026-12-09).
+    # The one-day version only looked at YESTERDAY, so Sun 12/06 missed ->
+    # only Mon 12/07 could catch it up; a second failing day lost the issue
+    # for good. Now, like anacron / systemd Persistent=true: find the most
+    # recent mail day BEFORE today (Sun/Thu, at most 4 days back, look 7), and
+    # if no 'MAIL OK' line is logged on/after it, mail today. It keeps retrying
+    # every day until a MAIL OK lands (MAIL FAILED does not count). One mail
+    # covers it: the issue is "latest episodes", so it supersedes the miss.
     $catchUp = $false
-    $yday = (Get-Date).Date.AddDays(-1)
-    if ($yday.DayOfWeek -eq 'Sunday' -or $yday.DayOfWeek -eq 'Thursday') {
-        $okSince = @(Get-ChildItem -Path $LogDir -Filter 'daily_*.log' | Select-String -Pattern '^(\d{4}-\d{2}-\d{2}) \d{2}:\d{2}:\d{2}\s+MAIL OK' | Where-Object { [datetime]::ParseExact($_.Matches[0].Groups[1].Value, 'yyyy-MM-dd', $null) -ge $yday })
+    $lastMailDay = $null
+    for ($k = 1; $k -le 7; $k++) {
+        $d = $today.AddDays(-$k)
+        if ($d.DayOfWeek -eq 'Sunday' -or $d.DayOfWeek -eq 'Thursday') { $lastMailDay = $d; break }
+    }
+    if ($lastMailDay) {
+        $okSince = @(Get-ChildItem -Path $LogDir -Filter 'daily_*.log' | Select-String -Pattern '^(\d{4}-\d{2}-\d{2}) \d{2}:\d{2}:\d{2}\s+MAIL OK' | Where-Object { [datetime]::ParseExact($_.Matches[0].Groups[1].Value, 'yyyy-MM-dd', $null) -ge $lastMailDay })
         if ($okSince.Count -eq 0) {
             $catchUp = $true
-            Write-Log ('MAIL CATCH-UP: yesterday ({0}) was a mail day but no MAIL OK was logged since - mailing today.' -f $yday.ToString('yyyy-MM-dd'))
+            Write-Log ('MAIL CATCH-UP: last mail day {0} has no MAIL OK logged on/after it - mailing today.' -f $lastMailDay.ToString('yyyy-MM-dd'))
         }
     }
     if ($ForceSend -or $catchUp -or $dow -eq 'Sunday' -or $dow -eq 'Thursday') {
@@ -429,7 +445,12 @@ try {
         }
     }
 
-    Write-Status 'OK' ('considered=' + $pop + ' analysed=' + $anal + ' skipped=' + $skip + ' backtest=' + $backtest + ' publish=' + $publish + ' mail=' + $mail) $true
+    $detail = ('considered=' + $pop + ' analysed=' + $anal + ' skipped=' + $skip + ' failed=' + $fail + ' backtest=' + $backtest + ' publish=' + $publish + ' mail=' + $mail)
+    if ($partial) {
+        Write-Status 'PARTIAL' $detail $false
+        exit 1
+    }
+    Write-Status 'OK' $detail $true
     exit 0
 }
 catch {
