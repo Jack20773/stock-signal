@@ -94,29 +94,30 @@ def send_email(subject: str, html_content: str, override_to: str = "") -> bool:
 
 # ── rijian-studio 訂閱名單（stock-signal 自己的 Postgres，linebot /subscribe 寫入） ──
 
-def send_subscriber_emails(subject: str, html_content: str) -> None:
-    """把報告寄給 rijian-studio 訂閱名單，逐一寄送並附上各自的個人化退訂連結（token-based）"""
+def send_subscriber_emails(subject: str, html_content: str) -> bool:
+    """回傳 False＝有訂閱者但一封都沒寄成（或名單讀不到）；沒有訂閱者算 True。
+    把報告寄給 rijian-studio 訂閱名單，逐一寄送並附上各自的個人化退訂連結（token-based）"""
     try:
         subs = list_active_subscribers()
     except Exception as e:
         logging.error(f"讀取訂閱名單失敗：{e}")
-        return
+        return False
     if not subs:
-        return
+        return True
 
     user     = os.getenv("GMAIL_USER")
     password = os.getenv("GMAIL_APP_PASSWORD")
     unsub_base = os.getenv("UNSUBSCRIBE_BASE_URL")  # linebot 的 /unsubscribe 網址
     if not user or not password:
         logging.error("未設定 GMAIL_USER / GMAIL_APP_PASSWORD，跳過訂閱名單寄信")
-        return
+        return False
 
     try:
         server = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15)
         server.login(user, password)
     except Exception as e:
         logging.error(f"訂閱名單寄信失敗（登入 SMTP 失敗）：{e}")
-        return
+        return False
 
     sent = 0
     try:
@@ -139,8 +140,12 @@ def send_subscriber_emails(subject: str, html_content: str) -> None:
             except Exception as e:
                 logging.error(f"訂閱者寄信失敗（{email}），跳過繼續下一位：{e}")
     finally:
-        server.quit()
+        try:
+            server.quit()
+        except Exception as e:  # 信都寄完了，斷線出錯不能害整支變失敗而隔天重寄
+            logging.warning(f"SMTP 收線失敗（不影響已寄出的信）：{e}")
     logging.info(f"訂閱名單報告已寄出 → {sent}/{len(subs)} 位")
+    return sent > 0
 
 
 # ── 主流程 ──────────────────────────────────────────────────────────────────
@@ -148,13 +153,17 @@ def send_subscriber_emails(subject: str, html_content: str) -> None:
 def run_report(ep_filter: str = None, last_n: int = 0, fill: bool = True,
                preview: bool = False, detail_url: str = "", no_send: bool = False,
                override_to: str = "", results: list[dict] | None = None,
-               stats: dict | None = None):
+               stats: dict | None = None) -> str:
     """results/stats：2026-08-02 索羅門新增可選參數（任務第2項）。update.py 的
     Step3 已經呼叫過 _fill_entry_prices()/calc_performance() 算出當次結果，
     Step4 生報告時直接把算好的傳進來，不用再重算一次（同一批訊號重複打
     calc_performance() 等於重複掃整張 signals 表+批次查價+一次 UPDATE）。
     預設 None 時維持原本「自己重算」的行為，notifier.py 被獨立呼叫（CLI／
-    line_query.py 之類）時完全不受影響。"""
+    line_query.py 之類）時完全不受影響。
+
+    回傳寄信結果（2026-12-10）：NO_MAIL_WANTED 沒要寄／SENT 主名單寄出／
+    SENT_NO_SUBS 主名單寄出但訂閱者一封都沒成／NOT_SENT 要寄卻沒寄。main() 轉成
+    結束碼，run_daily_analysis.ps1 的補寄才不會把「沒寄」當成寄過。"""
     if results is not None:
         all_results = results
         stats = stats if stats is not None else win_rate(all_results)
@@ -186,7 +195,7 @@ def run_report(ep_filter: str = None, last_n: int = 0, fill: bool = True,
         # 講清楚是「沒東西可檢查」而不是「檢查過都乾淨」（見 ad_guard 檔頭）。
         logging.warning("無符合條件的訊號資料——母體 0 筆，本次不寄信，"
                         "且業配關卡沒有執行（沒有東西可以檢查，不等於檢查通過）")
-        return
+        return "NO_MAIL_WANTED" if (preview or no_send) else "NOT_SENT"
 
     subject = f"【股癌訊號追蹤】{title}  勝率 {stats['win_rate']}%  Win {stats['wins']}/{stats['decided']}"
 
@@ -272,7 +281,7 @@ def run_report(ep_filter: str = None, last_n: int = 0, fill: bool = True,
                     f"業配關卡把全部 {screened['population']} 筆訊號都擋下了，本次不寄信。"
                     f"請看 {screened['log_path']} 逐筆判讀後再決定。"
                 )
-                return
+                return "NOT_SENT"
 
             # ── 語意覆核關卡（2026-10-12 新增，第三道）──────────────────────
             # ad_guard 是關鍵字黑名單，擋不到沒有關鍵字的玩笑／雙關／舉例／轉述。
@@ -290,19 +299,24 @@ def run_report(ep_filter: str = None, last_n: int = 0, fill: bool = True,
                     f"語意覆核關卡全部 {len(sg_blocked)} 則都覆核失敗（關卡故障），本次不寄信。"
                     f"請看 {semantic_gate.SEMANTIC_GATE_LOG} 的 reason 欄。"
                 )
-                return
+                return "NOT_SENT"
 
             # 寄送簡要版 email
             html_email = generate_html_email(email_results, title, stats, detail_url)
             html_email = _inject_gate_note(html_email, sg_blocked, sg_flagged)
-            send_email(subject, html_email, override_to=override_to)
+            if not send_email(subject, html_email, override_to=override_to):
+                # 同一個 Gmail 帳號，主名單寄不出就不試訂閱者：隔天整封補寄，才不會有人收兩次
+                return "NOT_SENT"
+            subs_ok = True
             if not override_to:
                 # 手動指定收件人時視為一次性測試/單獨寄送，不連帶寄給全體訂閱者
-                send_subscriber_emails(subject, html_email)
+                subs_ok = send_subscriber_emails(subject, html_email)
             try:
                 save_latest_report(subject, html_email)
             except Exception as e:
                 logging.error(f"存最新報告失敗（不影響本次寄信）：{e}")
+            return "SENT" if subs_ok else "SENT_NO_SUBS"
+    return "NO_MAIL_WANTED"
 
 
 def email_card_signals(results: list[dict]) -> list[dict]:
@@ -401,7 +415,7 @@ def main():
         # 語意是「除了前 N-1 筆外幾乎全部」，跟使用者想少看幾集的直覺相反。
         parser.error("--last 不可為負數")
 
-    run_report(
+    result = run_report(
         ep_filter   = args.ep or None,
         last_n      = args.last,
         fill        = not args.no_fill,
@@ -410,6 +424,7 @@ def main():
         detail_url  = args.detail_url,
         override_to = args.to,
     )
+    sys.exit({"NOT_SENT": 2, "SENT_NO_SUBS": 3}.get(result, 0))
 
 
 if __name__ == "__main__":

@@ -399,8 +399,9 @@ try {
     # = 08:00 Taipei). The command is verbatim the old workflow's mail step:
     #   notifier.py --no-fill --detail-url ...
     # The ad gate (2026-09-03) lives inside notifier.py right before send_email;
-    # nothing is re-judged here. Population 0 (nothing to mail) makes notifier
-    # return without sending, by itself.
+    # nothing is re-judged here. Anything that should have mailed but did
+    # not (login failure, gate held everything, population 0) exits 2 = MAIL FAILED,
+    # so the catch-up below tries again the next day (2026-12-10).
     #
     # Same rule as publish: by now the analysis has succeeded and is in the
     # database, so a mail failure must not paint the run red - but it is logged
@@ -437,8 +438,13 @@ try {
         $mcode = $script:PyExit
         foreach ($l in $mout) { Write-Log ('  mail| ' + $l) }
         if ($mcode -eq 0) {
-            $mail = 'SENT_OR_GATED'
-            Write-Log 'MAIL OK: notifier.py exit 0 (read the mail| lines above - the ad gate may have held it back; exit 0 does not by itself mean a mail left the building).'
+            $mail = 'SENT'
+            Write-Log 'MAIL OK: notifier.py exit 0 (the main list was really sent; since 2026-12-10 notifier exits 2 when nothing went out).'
+        } elseif ($mcode -eq 3) {
+            # Main list went out, subscribers did not. Starts with MAIL OK on purpose:
+            # a catch-up would mail the main list twice.
+            $mail = 'SENT_SUBSCRIBERS_FAILED'
+            Write-Log 'MAIL OK (PARTIAL): main list sent, but 0 subscribers were - see the mail| lines above. Not retried automatically.'
         } else {
             $mail = ('FAILED_EXIT_' + $mcode)
             Write-Log ('MAIL FAILED: notifier.py exit={0}. Analysis and publish are unaffected - only the mail did not go out.' -f $mcode)
